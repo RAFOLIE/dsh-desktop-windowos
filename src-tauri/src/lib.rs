@@ -26,11 +26,99 @@ pub(crate) const TOAST_AUMID: &str = "com.dsh.desktop";
 static SHELL_REVEALED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn reveal_shell(app: &tauri::AppHandle) {
     if !SHELL_REVEALED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        if let Some(window) = app.get_webview_window("main") { let _ = window.show(); }
+        if let Some(window) = app.get_window("main") { let _ = window.show(); }
     }
 }
 #[tauri::command]
 fn window_shell_ready(app: tauri::AppHandle) { reveal_shell(&app); }
+
+struct WebchatLayout {
+    top_logical: f64,
+    visible: bool,
+}
+
+struct WebchatLayoutState(std::sync::Mutex<WebchatLayout>);
+
+impl Default for WebchatLayoutState {
+    fn default() -> Self {
+        Self(std::sync::Mutex::new(WebchatLayout { top_logical: 41.0, visible: false }))
+    }
+}
+
+fn validate_webchat_url(raw: &str) -> Result<tauri::Url, String> {
+    let url = tauri::Url::parse(raw).map_err(|_| "Invalid webchat URL".to_string())?;
+    if url.scheme() != "http"
+        || url.host_str() != Some("127.0.0.1")
+        || url.port_or_known_default() != Some(3080)
+    {
+        return Err("Unsupported webchat URL".to_string());
+    }
+    Ok(url)
+}
+
+fn sync_child_webviews(app: &AppHandle) {
+    let Some(window) = app.get_window("main") else { return };
+    let Ok(size) = window.inner_size() else { return };
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let layout = app
+        .try_state::<WebchatLayoutState>()
+        .and_then(|s| s.0.lock().ok().map(|g| (g.top_logical, g.visible)))
+        .unwrap_or((41.0, false));
+
+    let top_px = ((layout.0 * scale).round() as i32).clamp(0, size.height as i32);
+    let chat_h = size.height.saturating_sub(top_px as u32);
+    let show_chat = layout.1 && chat_h > 0;
+
+    // Keep sibling WS_CHILD webviews strictly non-overlapping on Windows so
+    // the shell's full-window `main` webview never paints over `webchat`, and
+    // expands back to full height whenever boot views or EnvPanel cover it.
+    if let Some(shell) = app.get_webview("main") {
+        let shell_h = if show_chat { (top_px as u32).max(1) } else { size.height.max(1) };
+        let _ = shell.set_position(tauri::PhysicalPosition::new(0, 0));
+        let _ = shell.set_size(tauri::PhysicalSize::new(size.width.max(1), shell_h));
+    }
+    if let Some(webchat) = app.get_webview("webchat") {
+        let _ = webchat.set_position(tauri::PhysicalPosition::new(0, top_px));
+        let _ = webchat.set_size(tauri::PhysicalSize::new(size.width.max(1), chat_h.max(1)));
+        if show_chat {
+            let _ = webchat.show();
+        } else {
+            let _ = webchat.hide();
+        }
+    }
+}
+
+#[tauri::command]
+fn webchat_load(webview: tauri::Webview, app: AppHandle, url: String, reload: bool) -> Result<(), String> {
+    if webview.label() != "main" { return Err("Unsupported webview".into()); }
+    let target = validate_webchat_url(&url)?;
+    let Some(webchat) = app.get_webview("webchat") else {
+        return Err("Webchat webview unavailable".into());
+    };
+    let same_url = webchat.url().ok().is_some_and(|cur| cur == target);
+    if !reload && same_url {
+        return Ok(());
+    }
+    if reload && same_url {
+        webchat.reload().map_err(|e| format!("webchat reload failed: {e}"))
+    } else {
+        webchat.navigate(target).map_err(|e| format!("webchat navigate failed: {e}"))
+    }
+}
+
+#[tauri::command]
+fn webchat_layout(webview: tauri::Webview, app: AppHandle, visible: bool, top: f64) {
+    if webview.label() != "main" { return; }
+    if let Some(state) = app.try_state::<WebchatLayoutState>() {
+        if let Ok(mut guard) = state.0.lock() {
+            guard.visible = visible;
+            if visible && top.is_finite() {
+                guard.top_logical = top.clamp(0.0, 600.0);
+            }
+        }
+    }
+    sync_child_webviews(&app);
+}
 
 #[tauri::command]
 fn app_web_open_status() -> String { web_shortcut::status() }
@@ -225,7 +313,7 @@ fn app_set_autostart(enable: bool) -> Result<(), String> {
 
 #[tauri::command]
 fn app_set_always_on_top(app: AppHandle, enable: bool) {
-    if let Some(w) = app.get_webview_window("main") {
+    if let Some(w) = app.get_window("main") {
         let _ = w.set_always_on_top(enable);
     }
     dsh::set_always_on_top(enable);
@@ -444,14 +532,14 @@ fn dsh_exit(app: AppHandle) {
 
 #[tauri::command]
 fn window_minimize(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
+    if let Some(w) = app.get_window("main") {
         let _ = w.minimize();
     }
 }
 
 #[tauri::command]
 fn window_toggle_maximize(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
+    if let Some(w) = app.get_window("main") {
         let maximized = w.is_maximized().unwrap_or(false);
         if maximized {
             let _ = w.unmaximize();
@@ -464,7 +552,7 @@ fn window_toggle_maximize(app: AppHandle) {
 /// Same path as the native X would take: CloseRequested → hide to tray.
 #[tauri::command]
 fn window_close(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
+    if let Some(w) = app.get_window("main") {
         let _ = w.close();
     }
 }
@@ -473,14 +561,14 @@ fn window_close(app: AppHandle) {
 /// semantics (move, and double-click → maximize) come along for free.
 #[tauri::command]
 fn window_start_drag(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
+    if let Some(w) = app.get_window("main") {
         let _ = w.start_dragging();
     }
 }
 
 #[tauri::command]
 fn window_is_maximized(app: AppHandle) -> bool {
-    app.get_webview_window("main")
+    app.get_window("main")
         .and_then(|w| w.is_maximized().ok())
         .unwrap_or(false)
 }
@@ -488,7 +576,7 @@ fn window_is_maximized(app: AppHandle) -> bool {
 /// Show and focus the main window (tray double-click / Open DSH menu item /
 /// toast "打开窗口" button / second-instance relaunch).
 pub(crate) fn show_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = app.get_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -499,9 +587,14 @@ pub(crate) fn show_main_window(app: &AppHandle) {
 /// Unsaved page state can be lost; persisted settings and backend sessions remain.
 fn reload_frontend(app: &AppHandle) {
     show_main_window(app);
-    if let Some(window) = app.get_webview_window("main") {
-        if let Err(error) = window.reload() {
+    if let Some(shell) = app.get_webview("main") {
+        if let Err(error) = shell.reload() {
             dsh::log_write(dsh::LogLevel::Warn, &format!("[dsh-desktop] interface reload failed: {error}"));
+        }
+    }
+    if let Some(chat) = app.get_webview("webchat") {
+        if chat.url().ok().is_some_and(|u| u.as_str().starts_with("http://127.0.0.1:3080")) {
+            let _ = chat.reload();
         }
     }
 }
@@ -661,7 +754,8 @@ pub fn run() {    tauri::Builder::default()
         }))
         .plugin(tauri_plugin_opener::init())
         .manage(dsh::DshState::new())
-        .invoke_handler(tauri::generate_handler![directory_picker::pick_workspace_directory, window_shell_ready, app_web_open_status, dsh_current_status, dsh_retry, dsh_download, dsh_custom_path, dsh_install_npm, dsh_npm_probe, env_info, open_path, log_tail, diagnostic_export, dsh_restart_backend, app_full_restart, dsh_npm_channels, dsh_backend_source, dsh_backend_update_status, dsh_backend_upgrade, dsh_self_update_check, app_latest_stable, app_self_update, app_get_update_config, app_set_update_config, app_get_shell_settings, dsh_browser_session_token, dsh_webchat_url, dsh_rollback_dsh, app_set_ui_theme, app_set_ui_locale, app_set_close_action, app_set_tray_click_action, app_set_autostart, app_set_always_on_top, dsh_exit, window_minimize, window_toggle_maximize, window_close, window_start_drag, window_is_maximized])
+        .manage(WebchatLayoutState::default())
+        .invoke_handler(tauri::generate_handler![directory_picker::pick_workspace_directory, webchat_load, webchat_layout, window_shell_ready, app_web_open_status, dsh_current_status, dsh_retry, dsh_download, dsh_custom_path, dsh_install_npm, dsh_npm_probe, env_info, open_path, log_tail, diagnostic_export, dsh_restart_backend, app_full_restart, dsh_npm_channels, dsh_backend_source, dsh_backend_update_status, dsh_backend_upgrade, dsh_self_update_check, app_latest_stable, app_self_update, app_get_update_config, app_set_update_config, app_get_shell_settings, dsh_browser_session_token, dsh_webchat_url, dsh_rollback_dsh, app_set_ui_theme, app_set_ui_locale, app_set_close_action, app_set_tray_click_action, app_set_autostart, app_set_always_on_top, dsh_exit, window_minimize, window_toggle_maximize, window_close, window_start_drag, window_is_maximized])
         .setup(|app| {
             // Session-start log rotation (ComfyUI-style) before anything logs
             // or spawns: previous session archived under a timestamped name.
@@ -674,56 +768,95 @@ pub fn run() {    tauri::Builder::default()
                 dsh::log_write(dsh::LogLevel::Warn, &format!("Web shortcut registration failed: {error}"));
             }
 
-            // The window is built here (not in tauri.conf.json) so it can carry
-            // a new-window handler: every new-window request (target=_blank
-            // links, window.open from the link menu) is handed to the system
-            // default browser instead of being silently denied by wry.
-            let opener_app = app.handle().clone();
-            let main_window = tauri::WebviewWindowBuilder::new(
-                app,
-                "main",
-                tauri::WebviewUrl::App("index.html".into()),
-            )
-            .title("DeepSeek Harness")
-            .inner_size(1280.0, 800.0)
-            .min_inner_size(720.0, 520.0)
-            // Custom title bar: the shell stays loaded for the whole session
-            // (boot view + webchat iframe + env overlay), so the bar lives in
-            // the page itself and the native frame is dropped entirely.
-            .decorations(false)
-            .visible(false)
-            .initialization_script(&format!("if (window === window.top) {{ window.__DSH_INITIAL_THEME__ = {}; }}", serde_json::to_string(&dsh::ui_theme()).unwrap()))
-            // Runs in every frame on document creation; self-guards on
-            // `location.origin === 'http://127.0.0.1:3080'` so it installs the
-            // link context menu exactly inside the webchat iframe.
-            .initialization_script(&menu::init_script())
-            .initialization_script(include_str!("directory-picker.js"))
-            // WebView2's default drag-drop handler swallows file drops before
-            // the page sees them, so HTML5 drag-and-drop (image attachments)
-            // only works with the handler disabled — the tauri-documented
-            // requirement for browser-parity dnd on Windows. Clipboard access
-            // rides along for image paste.
-            .disable_drag_drop_handler()
-            .enable_clipboard_access()
-            // Native Ctrl +/-/0 and Ctrl+wheel zoom for the embedded webchat
-            // (issue #5): webview-level, so they work even while focus sits
-            // inside the 3080 iframe.
-            .zoom_hotkeys_enabled(true)
-            // Color scheme comes from the「外观」preference instead of
-            // WebView2's default (issue #8): explicit dark/light wins, and
-            // "system" follows HKCU personalization. Applied at window
-            // CREATION only — tauri-runtime-wry forwards the window theme
-            // into WebView2's preferred color scheme once, at build time
-            // (set_theme after that touches just the native chrome), so a
-            // change needs an app restart to reach the embedded page.
-            .theme(Some(match dsh::ui_theme().as_str() {
+            let initial_theme = match dsh::ui_theme().as_str() {
                 "light" => tauri::Theme::Light,
                 "dark" => tauri::Theme::Dark,
                 _ if dsh::system_apps_dark() => tauri::Theme::Dark,
                 _ => tauri::Theme::Light,
-            }))
-            // Session-log/blob downloads from the embedded webchat died
-            // silently without a handler (issue #6). Land them in Downloads.
+            };
+
+            // Native parent window hosts two sibling child webviews:
+            //   1. `main`: local shell UI (`tauri.localhost`) with exclusive Tauri IPC.
+            //   2. `webchat`: top-level `http://127.0.0.1:3080/` WebView2 view so
+            //      DSH's Sec-Fetch-Site fence sees `none`/`same-origin` instead of
+            //      `cross-site` from an iframe.
+            let main_window = tauri::window::WindowBuilder::new(app, "main")
+                .title("DeepSeek Harness")
+                .inner_size(1280.0, 800.0)
+                .min_inner_size(720.0, 520.0)
+                // Custom title bar lives inside the `main` child webview.
+                .decorations(false)
+                .visible(false)
+                .theme(Some(initial_theme))
+                .build()?;
+
+            if let Err(error) = window_geometry::place(&main_window) {
+                dsh::log_write(dsh::LogLevel::Warn, &format!("[dsh-desktop] initial placement failed: {error}"));
+            }
+
+            let win_size = main_window.inner_size().unwrap_or(tauri::PhysicalSize::new(1280, 800));
+            let shell_opener = app.handle().clone();
+            let shell_webview = tauri::webview::WebviewBuilder::new(
+                "main",
+                tauri::WebviewUrl::App("index.html".into()),
+            )
+            .initialization_script(&format!(
+                "if (window === window.top) {{ window.__DSH_INITIAL_THEME__ = {}; window.__DSH_NATIVE_WEBCHAT__ = true; }}",
+                serde_json::to_string(&dsh::ui_theme()).unwrap()
+            ))
+            .disable_drag_drop_handler()
+            .enable_clipboard_access()
+            .on_new_window(move |url, _features| {
+                let app = shell_opener.clone();
+                let url = url.to_string();
+                tauri::async_runtime::spawn(async move {
+                    use tauri_plugin_opener::OpenerExt;
+                    if let Err(err) = app.opener().open_url(&url, None::<&str>) {
+                        dsh::log_write(
+                            dsh::LogLevel::Error,
+                            &format!("[dsh-desktop] open_url failed for {url}: {err}"),
+                        );
+                    }
+                });
+                tauri::webview::NewWindowResponse::Deny
+            })
+            // F5 (or any webview reload) remounts the shell page, which
+            // missed the original `ready` emit — re-announce the current
+            // backend state so the fresh page doesn't sit on the boot
+            // spinner while the backend is actually up.
+            .on_page_load(|webview, payload| {
+                use tauri::webview::PageLoadEvent;
+                if payload.event() == PageLoadEvent::Finished
+                    && !payload.url().to_string().starts_with("about:")
+                {
+                    let app = webview.app_handle().clone();
+                    std::thread::spawn(move || dsh::emit_current_status(&app));
+                }
+            });
+
+            main_window.add_child(
+                shell_webview,
+                tauri::PhysicalPosition::new(0, 0),
+                tauri::PhysicalSize::new(win_size.width.max(1), win_size.height.max(1)),
+            )?;
+
+            let chat_opener = app.handle().clone();
+            let webchat_builder = tauri::webview::WebviewBuilder::new(
+                "webchat",
+                tauri::WebviewUrl::External("about:blank".parse().unwrap()),
+            )
+            // Runs inside the top-level 127.0.0.1:3080 webchat view (link menu +
+            // WebView2 directory picker bridge).
+            .initialization_script(&menu::init_script())
+            .initialization_script(include_str!("directory-picker.js"))
+            // WebView2's default drag-drop handler swallows file drops before
+            // the page sees them, so HTML5 drag-and-drop (image attachments)
+            // only works with the handler disabled.
+            .disable_drag_drop_handler()
+            .enable_clipboard_access()
+            // Native Ctrl +/-/0 and Ctrl+wheel zoom directly in the webchat webview.
+            .zoom_hotkeys_enabled(true)
+            // Session-log/blob downloads from webchat land in Downloads (issue #6).
             .on_download(|_webview, event| {
                 use tauri::webview::DownloadEvent;
                 match event {
@@ -757,13 +890,11 @@ pub fn run() {    tauri::Builder::default()
                 }
             })
             .on_new_window(move |url, _features| {
-                let app = opener_app.clone();
+                let app = chat_opener.clone();
                 let url = url.to_string();
                 tauri::async_runtime::spawn(async move {
                     use tauri_plugin_opener::OpenerExt;
-                    // Log failures instead of swallowing them: issue #7's
-                    // "links do nothing" reports were impossible to diagnose
-                    // from user-side logs alone.
+                    // Log failures instead of swallowing them (issue #7).
                     if let Err(err) = app.opener().open_url(&url, None::<&str>) {
                         dsh::log_write(
                             dsh::LogLevel::Error,
@@ -773,24 +904,29 @@ pub fn run() {    tauri::Builder::default()
                 });
                 tauri::webview::NewWindowResponse::Deny
             })
-            // F5 (or any webview reload) remounts the shell page, which
-            // missed the original `ready` emit — re-announce the current
-            // backend state so the fresh page doesn't sit on the boot
-            // spinner while the backend is actually up.
-            .on_page_load(|webview, payload| {
+            .on_page_load(|_webview, payload| {
                 use tauri::webview::PageLoadEvent;
-                if payload.event() == PageLoadEvent::Finished
-                    && !payload.url().to_string().starts_with("about:")
-                {
-                    let app = webview.app_handle().clone();
-                    std::thread::spawn(move || dsh::emit_current_status(&app));
+                if payload.event() == PageLoadEvent::Finished {
+                    let url = payload.url().to_string();
+                    if url.starts_with("http://127.0.0.1:3080") {
+                        dsh::log_write(dsh::LogLevel::Info, &format!("webchat: page loaded ({url})"));
+                    }
                 }
-            })
-            .build()?;
+            });
 
-            if let Err(error) = window_geometry::place(&main_window) {
-                dsh::log_write(dsh::LogLevel::Warn, &format!("[dsh-desktop] initial placement failed: {error}"));
-            }
+            let scale = main_window.scale_factor().unwrap_or(1.0);
+            let top_px = ((41.0 * scale).round() as i32).clamp(0, win_size.height as i32);
+            let webchat = main_window.add_child(
+                webchat_builder,
+                tauri::PhysicalPosition::new(0, top_px),
+                tauri::PhysicalSize::new(
+                    win_size.width.max(1),
+                    win_size.height.saturating_sub(top_px as u32).max(1),
+                ),
+            )?;
+            let _ = webchat.hide();
+            directory_picker::attach_webchat_bridge(app.handle().clone(), &webchat);
+            sync_child_webviews(app.handle());
 
             // A broken frontend must not leave an invisible application forever.
             let reveal_app = app.handle().clone();
@@ -809,7 +945,7 @@ pub fn run() {    tauri::Builder::default()
             // Restore the settings-tab「窗口置顶」preference up front, so a
             // user with it enabled never sees one unpinned frame.
             if dsh::always_on_top() {
-                if let Some(w) = app.get_webview_window("main") {
+                if let Some(w) = app.get_window("main") {
                     let _ = w.set_always_on_top(true);
                 }
             }
@@ -874,13 +1010,19 @@ pub fn run() {    tauri::Builder::default()
             // DSH keeps running) or quit outright via the same path as the
             // tray「退出」entry. Only tray「退出」always exits regardless.
             if window.label() == "main" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    if dsh::close_action() == "exit" {
-                        quit_dsh(window.app_handle());
-                    } else {
-                        let _ = window.hide();
+                match event {
+                    WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                        sync_child_webviews(window.app_handle());
                     }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        if dsh::close_action() == "exit" {
+                            quit_dsh(window.app_handle());
+                        } else {
+                            let _ = window.hide();
+                        }
+                    }
+                    _ => {}
                 }
             }
         })
@@ -909,6 +1051,16 @@ mod tray_tests {
             assert_eq!(tray_opens_window(mode, &double), mode == "double");
         }
     }
+    #[test]
+    fn validates_loopback_webchat_urls() {
+        assert!(validate_webchat_url("http://127.0.0.1:3080/").is_ok());
+        assert!(validate_webchat_url("http://127.0.0.1:3080/?token=abc").is_ok());
+        assert!(validate_webchat_url("http://127.0.0.1:3080/chat/1").is_ok());
+        assert!(validate_webchat_url("https://127.0.0.1:3080/").is_err());
+        assert!(validate_webchat_url("http://localhost:3080/").is_err());
+        assert!(validate_webchat_url("http://127.0.0.1:1420/").is_err());
+        assert!(validate_webchat_url("https://example.com/").is_err());
+    }
     #[cfg(feature = "native-smoke")]
     #[test]
     #[ignore = "Creates only an isolated blank native window; no user backend or tray interaction"]
@@ -922,14 +1074,18 @@ mod tray_tests {
         std::fs::write(&fixture, "<!doctype html><title>Isolated reload fixture</title><p>Reload check</p>").unwrap();
         let loads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let page_loads = loads.clone();
-        let window = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::External(tauri::Url::from_file_path(&fixture).unwrap()))
-            .title("DSH isolated restore check").data_directory(profile).inner_size(360.0, 180.0)
-            .decorations(false).visible(false)
+        let window = tauri::window::WindowBuilder::new(&app, "main")
+            .title("DSH isolated restore check").inner_size(360.0, 180.0)
+            .decorations(false).visible(false).build().unwrap();
+        let size_px = window.inner_size().unwrap();
+        let child = tauri::webview::WebviewBuilder::new("main", tauri::WebviewUrl::External(tauri::Url::from_file_path(&fixture).unwrap()))
+            .data_directory(profile)
             .on_page_load(move |_, payload| {
                 if payload.event() == tauri::webview::PageLoadEvent::Finished {
                     page_loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 }
-            }).build().unwrap();
+            });
+        window.add_child(child, tauri::PhysicalPosition::new(0, 0), size_px).unwrap();
         window_geometry::place(&window).unwrap();
         let handle = app.handle().clone();
         let (tx, rx) = std::sync::mpsc::channel();

@@ -28,29 +28,29 @@ body,
 
 .content {
   position: relative;
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-height: 0;
 }
 
-/* The webchat iframe fills the content area; mounted for the whole session
-   once DSH is up, hidden while boot/error/update-wait views cover it. */
+/* The webchat slot (native child Webview2 or fallback iframe) fills the
+   content area below any hint bars; hidden while boot/error views cover it. */
 .webchat {
-  position: absolute;
-  inset: 0;
+  position: relative;
+  flex: 1;
+  min-height: 0;
   width: 100%;
-  height: 100%;
   border: none;
   background: var(--ep-bg);
 }
 
 /* Thin explainer bar when the attached backend could not be authenticated
-   (v1.6.49): rides above the iframe, auto-clears on the next ready edge.
-   The iframe keeps its full-bleed inset — the bar overlays its top edge. */
+   (v1.6.49): sits above the webchat slot in layout flow so a native child
+   webview never paints over it. */
 .auth-hint-bar {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
+  position: relative;
+  flex: none;
   z-index: 30;
   padding: 6px 14px;
   box-sizing: border-box;

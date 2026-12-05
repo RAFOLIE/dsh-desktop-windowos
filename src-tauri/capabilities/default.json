@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window",
-  "windows": ["main"],
+  "description": "Capability for the shell webview only (not the remote webchat webview)",
+  "webviews": ["main"],
   "permissions": [
     "core:default",
     "core:event:default",

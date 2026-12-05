@@ -1,5 +1,5 @@
 //! Initial placement uses physical pixels throughout; DPI only scales the minimum.
-use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri::{PhysicalPosition, PhysicalSize, Window};
 
 #[derive(Debug, PartialEq)]
 struct Geometry {
@@ -23,7 +23,7 @@ fn calculate(screen: (u32, u32), work: (i32, i32, u32, u32), scale: f64) -> Opti
 }
 
 /// Called once while hidden. Tray restoration never reapplies initial placement.
-pub(crate) fn place(window: &WebviewWindow) -> tauri::Result<()> {
+pub(crate) fn place(window: &Window) -> tauri::Result<()> {
     if let Some(monitor) = window.primary_monitor()? {
         let area = monitor.work_area();
         if let Some(g) = calculate((monitor.size().width, monitor.size().height),

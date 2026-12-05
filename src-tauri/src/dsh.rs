@@ -2369,25 +2369,27 @@ fn http_get_no_redirect(url: &str) -> (u16, Option<ureq::Response>) {
     }
 }
 
-/// Plant the exchanged cookie in WebView2's jar as SameSite=None + Secure so
-/// the cross-site iframe carries it (the server never checks the SameSite
-/// attribute — only the signature and expiry inside the value). Runs the COM
-/// sequence on the main thread via with_webview and waits for its verdict.
+/// Plant the exchanged cookie in WebView2's jar as HttpOnly + SameSite=Strict
+/// (matching DSH's own Set-Cookie attributes). Because the webchat runs in a
+/// top-level native child webview on http://127.0.0.1:3080/ rather than a
+/// cross-site iframe, SameSite=Strict attaches on every navigation and API
+/// call. Runs the COM sequence on the main thread via with_webview and waits for
+/// its verdict.
 fn inject_webview2_cookie(app: &AppHandle, cookie: &SessionCookie) -> bool {
-    let Some(webview_window) = app.get_webview_window("main") else {
-        supervision_warn("webchat auth: main webview missing; cookie not planted");
+    let Some(target_webview) = app.get_webview("webchat").or_else(|| app.get_webview("main")) else {
+        supervision_warn("webchat auth: target webview missing; cookie not planted");
         return false;
     };
     let name = cookie.name.clone();
     let value = cookie.value.clone();
     let max_age = cookie.max_age;
     let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
-    let dispatched = webview_window.with_webview(move |webview| {
+    let dispatched = target_webview.with_webview(move |webview| {
         let verdict = (|| -> Result<(), String> {
             #[cfg(windows)]
             unsafe {
                 use webview2_com::Microsoft::Web::WebView2::Win32::{
-                    ICoreWebView2_2, COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE,
+                    ICoreWebView2_2, COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT,
                 };
                 use windows::core::{Interface, HSTRING};
                 let core = webview
@@ -2406,12 +2408,11 @@ fn inject_webview2_cookie(app: &AppHandle, cookie: &SessionCookie) -> bool {
                         &HSTRING::from("/"),
                     )
                     .map_err(|e| format!("CreateCookie: {e}"))?;
-                // SameSite=None is the whole point: Strict (as issued) would
-                // never attach inside the cross-site iframe. Secure rides
-                // along so None stays valid; loopback is a trustworthy origin.
+                // Top-level webchat view is first-party http://127.0.0.1:3080,
+                // so SameSite=Strict attaches natively without requiring Secure.
                 let _ = jar_cookie.SetIsHttpOnly(true);
-                let _ = jar_cookie.SetIsSecure(true);
-                let _ = jar_cookie.SetSameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE);
+                let _ = jar_cookie.SetIsSecure(false);
+                let _ = jar_cookie.SetSameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT);
                 let expires = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs().saturating_add(max_age))

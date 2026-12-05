@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.6.73 — 2026-12-05 【预发布版】
+
+- 适配 `@deepseek-ai/dsh@0.2.3-alpha.3+` 全路由跨站拦截（`Sec-Fetch-Site: cross-site` → `403 forbidden`）：原生桌面窗口改用 Tauri v2 双子 Webview 架构（外层壳视图 `main` + 顶层聊天视图 `webchat`），由 `webchat` 直接作为顶层页面加载 `http://127.0.0.1:3080/`，不再通过跨站 `<iframe>` 嵌套。
+- 登录态与权限隔离：`inject_webview2_cookie` 改写为原生 `HttpOnly; SameSite=Strict` 会话 Cookie；Tauri IPC capabilities 通过 `"webviews": ["main"]` 仅授予本地壳视图，远程聊天页零 Tauri IPC 权限。
+- 工作区目录选择器 `directory-picker.js` / `directory_picker.rs` 新增 WebView2 `WebMessageReceived` / `PostWebMessageAsJson` 通道并严格校验 `http://127.0.0.1:3080/` 来源与 UUID；打开设置/环境浮层或退回启动/错误页时自动隐藏 `webchat` 子视图，缩放窗口与顶部提示栏显示时同步调整 `webchat` 位置。
+- 保留非原生测试模式下的 `<iframe>` 兼容路径；补充 `tests/native-webchat-ui.cjs` 与 Rust URL/UUID 校验单测，全量单元与 UI 回归通过，并在本地 `dsh v0.2.3-alpha.3` 实机验证。
+
 ## v1.6.72 — 2026-10-15 【预发布版】
 
 - #20：启动按主屏宽 78%、高 88% 自适应，在工作区内居中；正确处理 DPI、小屏最低尺寸，托盘恢复保留用户位置。

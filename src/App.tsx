@@ -56,8 +56,13 @@ type Overlay = null | "env" | "log" | "settings";
  *  losing chat state. Env facts are prefetched at startup so the panel opens
  *  instantly. */
 function App() {
+  const nativeWebchat = Boolean(window.__DSH_NATIVE_WEBCHAT__);
   const webchatRef = useRef<HTMLIFrameElement>(null);
-  useEffect(() => installDirectoryPickerBridge(() => webchatRef.current), []);
+  const webchatSlotRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (nativeWebchat) return;
+    return installDirectoryPickerBridge(() => webchatRef.current);
+  }, [nativeWebchat]);
   const [status, setStatus] = useState<DshStatus>({ status: "starting" });
   // Locale: paint an instant navigator-based guess, then override with the
   // Rust-resolved locale ("system" = Windows UI language, single source of
@@ -86,6 +91,7 @@ function App() {
   const [authHint, setAuthHint] = useState(false);
   const [webOpenStatus, setWebOpenStatus] = useState("idle");
   const [overlay, setOverlay] = useState<Overlay>(null);
+  const nativeWebchatVisible = chatVisible && overlay === null;
   /** Env facts, prefetched at startup (and re-fetched on ready transitions) so
    *  the panel opens with data already in hand — no per-open loading spin. */
   const [envInfo, setEnvInfo] = useState<EnvInfo | null>(null);
@@ -293,6 +299,43 @@ function App() {
   // Desktop update checks run independently. A ready, authenticated chat
   // must never wait for GitHub or an update event that may have been missed.
 
+  // Native child-webview mode: load/reload http://127.0.0.1:3080/ directly in
+  // the top-level `webchat` child webview so DSH's Sec-Fetch-Site fence never
+  // sees a cross-site iframe.
+  useEffect(() => {
+    if (!nativeWebchat || !webchatMounted) return;
+    void invoke("webchat_load", { url: webchatSrc, reload: reloadKey > 0 }).catch(() => {});
+  }, [nativeWebchat, webchatMounted, webchatSrc, reloadKey]);
+
+  // Synchronize the native child webview's visibility and top Y inset with
+  // the top chrome height (TitleBar + any visible hint bar) so the sibling
+  // child webviews stay non-overlapping and overlays expand `main` full-size.
+  useEffect(() => {
+    if (!nativeWebchat) return;
+    const sync = () => {
+      const titlebar = document.querySelector<HTMLElement>(".titlebar");
+      const hint = document.querySelector<HTMLElement>(".auth-hint-bar");
+      const measured =
+        (titlebar ? titlebar.getBoundingClientRect().height : 41) +
+        (hint ? hint.getBoundingClientRect().height : 0);
+      const top = Number.isFinite(measured) && measured > 0 ? Math.ceil(measured) : 41;
+      void invoke("webchat_layout", { visible: nativeWebchatVisible, top }).catch(() => {});
+    };
+    sync();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(sync) : null;
+    if (ro) {
+      const titlebar = document.querySelector(".titlebar");
+      const hint = document.querySelector(".auth-hint-bar");
+      if (titlebar) ro.observe(titlebar);
+      if (hint) ro.observe(hint);
+    }
+    window.addEventListener("resize", sync);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", sync);
+    };
+  }, [nativeWebchat, nativeWebchatVisible, webchatMounted, webOpenStatus, authHint]);
+
   const closePanel = useCallback(() => {
     setOverlay(null);
     nameBtnRef.current?.focus();
@@ -325,19 +368,27 @@ function App() {
         {authHint && webOpenStatus === "idle" && (
           <div className="auth-hint-bar" role="status">{t("auth.hint")}</div>
         )}
-        {webchatMounted && (
-          <iframe
-            ref={webchatRef}
-            key={reloadKey}
-            src={webchatSrc}
-            className="webchat"
-            title="DSH webchat"
-            tabIndex={overlay === null ? 0 : -1}
-            aria-hidden={overlay !== null}
-            allow="clipboard-read; clipboard-write; fullscreen"
-            style={{ display: chatVisible || overlay !== null ? "block" : "none" }}
-          />
-        )}
+        {webchatMounted &&
+          (nativeWebchat ? (
+            <div
+              ref={webchatSlotRef}
+              className="webchat"
+              aria-label="DSH webchat"
+              style={{ display: chatVisible || overlay !== null ? "block" : "none" }}
+            />
+          ) : (
+            <iframe
+              ref={webchatRef}
+              key={reloadKey}
+              src={webchatSrc}
+              className="webchat"
+              title="DSH webchat"
+              tabIndex={overlay === null ? 0 : -1}
+              aria-hidden={overlay !== null}
+              allow="clipboard-read; clipboard-write; fullscreen"
+              style={{ display: chatVisible || overlay !== null ? "block" : "none" }}
+            />
+          ))}
 
         {!chatVisible && (
           <div className="boot-wrap">

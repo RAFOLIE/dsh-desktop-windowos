@@ -309,7 +309,7 @@ fn suppress_notification(visible: bool, minimized: bool, focused: bool) -> bool 
 }
 
 fn on_task_finished(app: &AppHandle, session_id: &str) {
-    let viewing = app.get_webview_window("main").is_some_and(|w| {
+    let viewing = app.get_window("main").is_some_and(|w| {
         suppress_notification(w.is_visible().unwrap_or(false),
             w.is_minimized().unwrap_or(false), w.is_focused().unwrap_or(false))
     });

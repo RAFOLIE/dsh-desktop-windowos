@@ -342,7 +342,7 @@ fn run_check(app: &AppHandle, on_demand: bool) -> Result<(), String> {
 
     // The title bar is the only place our identity survives the handoff to
     // the native webchat, so it carries the version from the very start.
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = app.get_window("main") {
         let _ = window.set_title(&format!("DeepSeek Harness v{current}"));
     }
 
