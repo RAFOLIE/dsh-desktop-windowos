@@ -26,12 +26,14 @@ pub(crate) const TOAST_AUMID: &str = "com.dsh.desktop";
 static SHELL_REVEALED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn reveal_shell(app: &tauri::AppHandle) {
     if !SHELL_REVEALED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        if let Some(window) = app.get_window("main") { let _ = window.show(); }
-        sync_child_webviews(app);
+        show_main_window(app);
     }
 }
 #[tauri::command]
-fn window_shell_ready(app: tauri::AppHandle) { reveal_shell(&app); }
+fn window_shell_ready(app: tauri::AppHandle) {
+    reveal_shell(&app);
+    sync_child_webviews(&app);
+}
 
 fn apply_webview2_color_scheme(webview: &tauri::Webview, theme: tauri::Theme) {
     #[cfg(windows)]
@@ -971,12 +973,7 @@ pub fn run() {    tauri::Builder::default()
             directory_picker::attach_webchat_bridge(app.handle().clone(), &webchat);
             sync_child_webviews(app.handle());
 
-            // A broken frontend must not leave an invisible application forever.
-            let reveal_app = app.handle().clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(5));
-                reveal_shell(&reveal_app);
-            });
+            let open_web_only = web_shortcut::requested(&std::env::args().collect::<Vec<_>>());
 
             // Note: the webview color scheme (issue #8) is picked up at the
             // `.theme(...)` above during window CREATION — tauri-runtime-wry
@@ -991,6 +988,13 @@ pub fn run() {    tauri::Builder::default()
                 if let Some(w) = app.get_window("main") {
                     let _ = w.set_always_on_top(true);
                 }
+            }
+
+            // Show and focus the already-placed, themed window immediately on
+            // normal launch so Windows never drops foreground activation waiting
+            // for React cold-boot (which previously left it hidden in the tray).
+            if !open_web_only {
+                reveal_shell(app.handle());
             }
 
             // Tray menu labels follow the persisted locale (see
@@ -1041,7 +1045,7 @@ pub fn run() {    tauri::Builder::default()
             std::thread::spawn(move || dsh::startup(lifecycle));
             let monitor_app = app.handle().clone();
             std::thread::spawn(move || monitor::run(monitor_app));
-            if web_shortcut::requested(&std::env::args().collect::<Vec<_>>()) {
+            if open_web_only {
                 web_shortcut::open(app.handle().clone());
             }
             update::spawn_check(app.handle().clone());
