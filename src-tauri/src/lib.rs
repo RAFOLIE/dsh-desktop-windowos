@@ -27,10 +27,39 @@ static SHELL_REVEALED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 fn reveal_shell(app: &tauri::AppHandle) {
     if !SHELL_REVEALED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         if let Some(window) = app.get_window("main") { let _ = window.show(); }
+        sync_child_webviews(app);
     }
 }
 #[tauri::command]
 fn window_shell_ready(app: tauri::AppHandle) { reveal_shell(&app); }
+
+fn apply_webview2_color_scheme(webview: &tauri::Webview, theme: tauri::Theme) {
+    #[cfg(windows)]
+    {
+        let _ = webview.with_webview(move |wv| unsafe {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_13, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
+                COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+            };
+            use windows::core::Interface;
+            if let Ok(core) = wv.controller().CoreWebView2() {
+                if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
+                    if let Ok(profile) = core13.Profile() {
+                        let scheme = match theme {
+                            tauri::Theme::Dark => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
+                            _ => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+                        };
+                        let _ = profile.SetPreferredColorScheme(scheme);
+                    }
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (webview, theme);
+    }
+}
 
 struct WebchatLayout {
     top_logical: f64,
@@ -74,12 +103,16 @@ fn sync_child_webviews(app: &AppHandle) {
     // expands back to full height whenever boot views or EnvPanel cover it.
     if let Some(shell) = app.get_webview("main") {
         let shell_h = if show_chat { (top_px as u32).max(1) } else { size.height.max(1) };
-        let _ = shell.set_position(tauri::PhysicalPosition::new(0, 0));
-        let _ = shell.set_size(tauri::PhysicalSize::new(size.width.max(1), shell_h));
+        let _ = shell.set_bounds(tauri::Rect {
+            position: tauri::Position::Physical(tauri::PhysicalPosition::new(0, 0)),
+            size: tauri::Size::Physical(tauri::PhysicalSize::new(size.width.max(1), shell_h)),
+        });
     }
     if let Some(webchat) = app.get_webview("webchat") {
-        let _ = webchat.set_position(tauri::PhysicalPosition::new(0, top_px));
-        let _ = webchat.set_size(tauri::PhysicalSize::new(size.width.max(1), chat_h.max(1)));
+        let _ = webchat.set_bounds(tauri::Rect {
+            position: tauri::Position::Physical(tauri::PhysicalPosition::new(0, top_px)),
+            size: tauri::Size::Physical(tauri::PhysicalSize::new(size.width.max(1), chat_h.max(1))),
+        });
         if show_chat {
             let _ = webchat.show();
         } else {
@@ -580,6 +613,7 @@ pub(crate) fn show_main_window(app: &AppHandle) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        sync_child_webviews(app);
     }
 }
 
@@ -774,6 +808,10 @@ pub fn run() {    tauri::Builder::default()
                 _ if dsh::system_apps_dark() => tauri::Theme::Dark,
                 _ => tauri::Theme::Light,
             };
+            let initial_bg = match initial_theme {
+                tauri::Theme::Dark => tauri::window::Color(0x19, 0x19, 0x19, 0xff),
+                _ => tauri::window::Color(0xff, 0xff, 0xff, 0xff),
+            };
 
             // Native parent window hosts two sibling child webviews:
             //   1. `main`: local shell UI (`tauri.localhost`) with exclusive Tauri IPC.
@@ -787,6 +825,7 @@ pub fn run() {    tauri::Builder::default()
                 // Custom title bar lives inside the `main` child webview.
                 .decorations(false)
                 .visible(false)
+                .background_color(initial_bg)
                 .theme(Some(initial_theme))
                 .build()?;
 
@@ -800,6 +839,7 @@ pub fn run() {    tauri::Builder::default()
                 "main",
                 tauri::WebviewUrl::App("index.html".into()),
             )
+            .background_color(initial_bg)
             .initialization_script(&format!(
                 "if (window === window.top) {{ window.__DSH_INITIAL_THEME__ = {}; window.__DSH_NATIVE_WEBCHAT__ = true; }}",
                 serde_json::to_string(&dsh::ui_theme()).unwrap()
@@ -834,17 +874,19 @@ pub fn run() {    tauri::Builder::default()
                 }
             });
 
-            main_window.add_child(
+            let shell = main_window.add_child(
                 shell_webview,
                 tauri::PhysicalPosition::new(0, 0),
                 tauri::PhysicalSize::new(win_size.width.max(1), win_size.height.max(1)),
             )?;
+            apply_webview2_color_scheme(&shell, initial_theme);
 
             let chat_opener = app.handle().clone();
             let webchat_builder = tauri::webview::WebviewBuilder::new(
                 "webchat",
                 tauri::WebviewUrl::External("about:blank".parse().unwrap()),
             )
+            .background_color(initial_bg)
             // Runs inside the top-level 127.0.0.1:3080 webchat view (link menu +
             // WebView2 directory picker bridge).
             .initialization_script(&menu::init_script())
@@ -925,6 +967,7 @@ pub fn run() {    tauri::Builder::default()
                 ),
             )?;
             let _ = webchat.hide();
+            apply_webview2_color_scheme(&webchat, initial_theme);
             directory_picker::attach_webchat_bridge(app.handle().clone(), &webchat);
             sync_child_webviews(app.handle());
 
