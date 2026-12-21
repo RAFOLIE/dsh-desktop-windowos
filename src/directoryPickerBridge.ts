@@ -7,7 +7,7 @@ export function installDirectoryPickerBridge(getFrame: () => HTMLIFrameElement |
   const receive = async (event: MessageEvent) => {
     const frame = getFrame();
     const data = event.data;
-    if (event.origin !== 'http://127.0.0.1:3080' || !frame?.contentWindow ||
+    if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(event.origin) || !frame?.contentWindow ||
         event.source !== frame.contentWindow || data?.type !== 'dsh-directory-pick' ||
         typeof data.id !== 'string' || !/^[0-9a-f-]{36}$/.test(data.id)) return;
     const source = frame.contentWindow;

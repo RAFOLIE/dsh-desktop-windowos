@@ -48,7 +48,7 @@ const SCHEME_DEBUG_SCRIPT: &str = r#"
 pub(crate) const MENU_SCRIPT: &str = r#"
 (function () {
   if (window.__dshLinkMenu) return;
-  if (location.origin !== 'http://127.0.0.1:3080') return;
+  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(location.origin)) return;
   // AddScriptToExecuteOnDocumentCreated runs BEFORE parsing completes, so
   // readyState is 'loading' here and a plain return would silently skip the
   // whole script — the old comment claimed a retry poll that never existed,

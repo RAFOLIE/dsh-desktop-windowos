@@ -1,5 +1,5 @@
 (() => {
-  if (location.origin !== 'http://127.0.0.1:3080' || window.parent === window || window.__DSH_DIRECTORY_PICKER__) return;
+  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(location.origin) || window.parent === window || window.__DSH_DIRECTORY_PICKER__) return;
   const shellOrigins = new Set(['http://tauri.localhost', 'https://tauri.localhost', 'tauri://localhost', 'http://localhost:1420', 'http://127.0.0.1:1420']);
   let pending = null;
   window.addEventListener('message', event => {

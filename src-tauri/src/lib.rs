@@ -9,6 +9,7 @@ mod backend_update;
 mod npm_operation;
 mod web_shortcut;
 mod menu;
+mod proxy;
 mod monitor;
 mod directory_picker;
 mod update;

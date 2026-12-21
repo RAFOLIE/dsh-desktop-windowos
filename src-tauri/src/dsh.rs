@@ -2464,8 +2464,10 @@ fn inject_webview2_cookie(app: &AppHandle, cookie: &SessionCookie) -> bool {
 /// Bounded (~10s worst case); every failure degrades to the plain URL and
 /// never blocks the boot.
 pub fn webchat_auth_flow(app: &AppHandle) -> String {
-    let plain = format!("{DSH_ORIGIN}/");
-    let (status, _) = http_get_no_redirect(&plain);
+    let direct_plain = format!("{DSH_ORIGIN}/");
+    let iframe_base = crate::proxy::origin().unwrap_or_else(|| DSH_ORIGIN.to_string());
+    let plain = format!("{iframe_base}/");
+    let (status, _) = http_get_no_redirect(&direct_plain);
     supervision_log(&format!("webchat auth: index probe answered HTTP {status}"));
     match status {
         200 | 0 => return plain,
@@ -2502,7 +2504,7 @@ pub fn webchat_auth_flow(app: &AppHandle) -> String {
         if status == 200 {
             // Interim BrowserAuth build serving the index directly on ?token=.
             supervision_log("webchat auth: index served on the token URL (interim build)");
-            return exchange_url;
+            return format!("{iframe_base}/?token={token}");
         }
         supervision_warn(&format!("webchat auth: token exchange answered HTTP {status}"));
     } else {
@@ -2510,7 +2512,7 @@ pub fn webchat_auth_flow(app: &AppHandle) -> String {
     }
     if let Some(token) = browser_session_token() {
         supervision_log("webchat auth: falling back to the persistent yaml token");
-        return format!("{DSH_BASE}/?token={token}");
+        return format!("{iframe_base}/?token={token}");
     }
     if !planted_cookie_alive() {
         let _ = app.emit("webchat-auth-hint", ());
